@@ -317,18 +317,56 @@
     return CHIP_WASH[colorIndex(key)];
   }
 
+  function rateFraction(value) {
+    var text = String(value == null ? "" : value).trim().replace(/,/g, "");
+    if (!text) return null;
+    var sign = 1;
+    if (text.charAt(0) === "+" || text.charAt(0) === "-") {
+      if (text.charAt(0) === "-") sign = -1;
+      text = text.slice(1);
+    }
+    if (!/^\d+(\.\d+)?$/.test(text)) return null;
+    var pieces = text.split(".");
+    var frac = pieces[1] || "";
+    var digits = (pieces[0] + frac).replace(/^0+(?=\d)/, "");
+    if (!digits) return { units: 0, places: frac.length };
+    if (digits.length > 15) return null;
+    return { units: sign * Number(digits), places: frac.length };
+  }
+
+  function floorPercent(amount, rateValue) {
+    var rate = rateFraction(rateValue);
+    var yen = Math.floor(Number(amount) || 0);
+    if (!rate || yen <= 0 || rate.units <= 0) return 0;
+    return floorMulDiv(yen, rate.units, Math.pow(10, rate.places) * 100);
+  }
+
+  function floorMulDiv(amount, units, denom) {
+    if (!(amount > 0) || !(units > 0) || !(denom > 0)) return 0;
+    var room = Number.MAX_SAFE_INTEGER - denom;
+    var limit = Math.floor(room / units);
+    if (limit < 1) return 0;
+    var result = 0;
+    var carried = 0;
+    var left = amount;
+    while (left > 0) {
+      var take = Math.min(left, limit);
+      var produced = take * units + carried;
+      result += Math.floor(produced / denom);
+      carried = produced % denom;
+      left -= take;
+    }
+    return result;
+  }
+
   function calcWithholding(gross, settings) {
     var g = Math.max(0, Math.floor(Number(gross) || 0));
     if (!settings || !settings.withholding || g === 0) return 0;
-    var rate = enteredNumber(settings.taxRate);
-    if (rate == null) return 0;
-    var rateBps = Math.round(rate * 100);
+    if (rateFraction(settings.taxRate) == null) return 0;
     var threshold = enteredNumber(settings.taxThreshold);
-    var over = enteredNumber(settings.taxRateOver);
-    if (threshold == null || over == null || g <= threshold) return Math.floor(g * rateBps / 10000);
-    var overBps = Math.round(over * 100);
-    var base = Math.floor(threshold * rateBps / 10000);
-    return Math.floor((g - threshold) * overBps / 10000) + base;
+    var over = rateFraction(settings.taxRateOver);
+    if (threshold == null || over == null || g <= threshold) return floorPercent(g, settings.taxRate);
+    return floorPercent(threshold, settings.taxRate) + floorPercent(g - threshold, settings.taxRateOver);
   }
 
   function usableSessions(doc) {
@@ -356,10 +394,11 @@
       var minutes = 0;
       sessions.forEach(function (s) { minutes += sessionMinutes(s); });
       if (!byCat[doc.category]) {
-        byCat[doc.category] = { minutes: 0, count: 0 };
+        byCat[doc.category] = { minutes: 0, count: 0, paidHours: 0 };
       }
       byCat[doc.category].minutes += minutes;
       byCat[doc.category].count += sessions.length;
+      if (cat.unit !== "count") byCat[doc.category].paidHours += Math.floor(minutes / 60);
       lines.push({
         documentId: doc.id,
         updatedAt: doc.updatedAt || "",
@@ -374,21 +413,27 @@
 
     var parts = [];
     var gross = 0;
+    var totalMinutes = 0;
+    var paidHours = 0;
     Object.keys(byCat).forEach(function (catId) {
       var cat = categoryOf(catId);
       var agg = byCat[catId];
       var entered = enteredNumber(settings.rates && settings.rates[catId]);
       var rate = entered == null ? 0 : Math.floor(entered);
-      var amount = cat.unit === "count"
-        ? agg.count * rate
-        : Math.floor(agg.minutes * rate / 60);
+      var hours = cat.unit === "count" ? agg.count : agg.paidHours;
+      var amount = hours * rate;
       gross += amount;
+      if (cat.unit !== "count") {
+        totalMinutes += agg.minutes;
+        paidHours += hours;
+      }
       parts.push({
         category: catId,
         label: cat.label,
         unit: cat.unit,
         minutes: agg.minutes,
         count: agg.count,
+        paidHours: hours,
         rate: rate,
         amount: amount
       });
@@ -401,7 +446,8 @@
       gross: gross,
       tax: tax,
       net: gross - tax,
-      minutes: parts.reduce(function (s, p) { return s + (p.unit === "hour" ? p.minutes : 0); }, 0),
+      minutes: totalMinutes,
+      paidHours: paidHours,
       count: parts.reduce(function (s, p) { return s + (p.unit === "count" ? p.count : 0); }, 0)
     };
   }
@@ -1318,7 +1364,7 @@
       '<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border>' +
       "</borders>" +
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      '<cellXfs count="9">' +
+      '<cellXfs count="10">' +
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
       '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>' +
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
@@ -1328,6 +1374,7 @@
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>' +
       '<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
       '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>' +
+      '<xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>' +
       "</cellXfs>" +
       '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
       "</styleSheet>";
@@ -1346,7 +1393,8 @@
     var spec = { cells: [], merges: [], widths: widths, heights: {} };
     rows.forEach(function (row, r) {
       row.forEach(function (value, c) {
-        spec.cells.push({ r: r, c: c, v: value, s: r === 0 ? 5 : dataStyle, n: !!opts.numeric && r > 0 });
+        var money = opts.moneyColumns && opts.moneyColumns[c];
+        spec.cells.push({ r: r, c: c, v: value, s: r === 0 ? 5 : (money ? 9 : dataStyle), n: !!opts.numeric && r > 0 });
       });
       if (r === 0) spec.heights[r] = 20;
       else if (opts.rowHeight) spec.heights[r] = opts.rowHeight;
@@ -1518,8 +1566,8 @@
     }));
   }
 
-  function plainWorkbook(sheetName, rows, widths) {
-    return workbookBytes([tableSheet(sheetName, rows, widths, { dataStyle: 8, rowHeight: 18, numeric: true })]);
+  function plainWorkbook(sheetName, rows, widths, moneyColumns) {
+    return workbookBytes([tableSheet(sheetName, rows, widths, { dataStyle: 8, rowHeight: 18, numeric: true, moneyColumns: moneyColumns || null })]);
   }
 
   function handoffWorkbook(payload) {

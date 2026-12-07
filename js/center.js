@@ -25,6 +25,7 @@
   state.pay = state.pay || { year: opening.year, month: opening.month };
   state.importLog = [];
   var editor = null;
+  var formPrint = null;
 
   function privateSettings(saved) {
     var next = J.defaultSettings();
@@ -87,6 +88,11 @@
     document.getElementById("tabs").innerHTML = tabs.map(function (t) {
       return '<button class="tab' + (state.tab === t[0] ? " active" : "") + '" data-action="tab" data-tab="' + t[0] + '">' + t[1] + "</button>";
     }).join("");
+    document.body.classList.toggle("has-preview", !!(formPrint && formPrint.length));
+    if (formPrint && formPrint.length) {
+      document.getElementById("app").innerHTML = reportPrintHtml(formPrint);
+      return;
+    }
     var view = {
       check: viewCheck,
       pay: viewPay,
@@ -104,6 +110,105 @@
     return state.documents.filter(function (d) {
       return Number(d.year) === Number(year) && Number(d.month) === Number(month);
     });
+  }
+
+  function clockHours(mins) {
+    if (mins == null || mins < 0) return "";
+    var h = Math.floor(mins / 60);
+    var m = mins % 60;
+    return h + ":" + (m < 10 ? "0" : "") + m;
+  }
+
+  function formDay(iso, doc) {
+    var matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    if (!matched) return "";
+    if (Number(matched[1]) !== Number(doc.year) || Number(matched[2]) !== Number(doc.month)) return iso;
+    return String(Number(matched[3]));
+  }
+
+  function formSchoolName(name) {
+    var text = String(name || "").trim();
+    if (!text) return "";
+    return text.indexOf("守口市立") === 0 ? text : "守口市立" + text;
+  }
+
+  function sortReports(docs) {
+    return docs.slice().sort(function (a, b) {
+      var ac = codeForSchoolName(a.schoolName) || 9999;
+      var bc = codeForSchoolName(b.schoolName) || 9999;
+      if (ac !== bc) return ac - bc;
+      var school = String(a.schoolName || "").localeCompare(String(b.schoolName || ""), "ja");
+      if (school) return school;
+      var kana = String(a.instructorKana || "").localeCompare(String(b.instructorKana || ""), "ja");
+      if (kana) return kana;
+      var name = String(a.instructorName || "").localeCompare(String(b.instructorName || ""), "ja");
+      if (name) return name;
+      return String(a.title || "").localeCompare(String(b.title || ""), "ja");
+    });
+  }
+
+  function reportFormHtml(doc) {
+    var cat = J.categoryOf(doc.category);
+    var university = doc.category === "university";
+    var club = doc.category === "club";
+    var formMark = university ? "（大学連携）" : (club ? "（様式２）" : (doc.category === "kodomo" ? "（認定こども園）" : "（様式１）"));
+    var formName = university ? "大学連携" : (club ? "部活動活用" : (doc.category === "kodomo" ? "認定こども園づくり" : "教科等活用"));
+    var sessions = (doc.sessions || []).filter(function (session) {
+      return session && (session.date || session.start || session.end || session.content);
+    });
+    if (!sessions.length) sessions = [J.blankSession()];
+    var rows = sessions.map(function (session, index) {
+      var mins = J.sessionMinutes(session);
+      var time = (session.start || "") + ((session.start || session.end) ? " ～ " : "") + (session.end || "");
+      return "<tr><td class=\"center\">" + (index + 1) + "</td><td class=\"center\">" + J.esc(formDay(session.date, doc)) + "</td><td class=\"center\">" +
+        J.esc(session.date ? J.weekday(session.date) : "") + "</td><td class=\"center\">" + J.esc(time) + "</td><td class=\"center\">" +
+        clockHours(mins) + "</td><td class=\"center\">" + (Number(session.breakMinutes) || 0) + "分</td><td>" + J.esc(session.content || "") + "</td></tr>";
+    }).join("");
+    var totalLabel = university ? "活動回数" : "活動時間数";
+    var totalValue = university ? String(J.documentCount(doc)) : clockHours(J.documentMinutes(doc));
+    var totalUnit = university ? "回" : "時間";
+    var reiwa = Number(doc.year) - 2018;
+    var reiwaText = reiwa === 1 ? "元" : (reiwa > 0 ? String(reiwa) : "");
+    var principal = doc.principal || "";
+    var principalText = principal.indexOf("校園長") === 0 ? principal : (principal ? "校園長名　" + principal : "");
+    var people = doc.participants === "" || doc.participants == null ? "" : String(doc.participants) + "人";
+    return '<article class="form-sheet">' +
+      '<div class="form-sheet-top"><div><div class="form-mark">' + J.esc(formMark) + "</div><div>" + J.esc(formName) + "</div></div>" +
+      '<div class="form-date">' + J.esc(J.warekiFromISO(doc.preparedOn)) + "</div></div>" +
+      '<p class="form-org">守口市社会人等指導者人材バンク事業</p>' +
+      "<h2>" + J.esc(doc.month) + "月　実績報告書</h2>" +
+      '<p class="form-school">' + J.esc(formSchoolName(doc.schoolName)) + "</p>" +
+      (principalText ? '<p class="form-school">' + J.esc(principalText) + "</p>" : "") +
+      '<table class="form-fields"><tbody>' +
+      (university ? "<tr><th>大学名</th><td colspan=\"5\">" + J.esc(doc.university || "") + "</td></tr>" : "") +
+      "<tr><th>フリガナ</th><td colspan=\"3\">" + J.esc(doc.instructorKana || "") + "</td><th>登録番号</th><td>" + J.esc(doc.instructorId || "") + "</td></tr>" +
+      "<tr><th>指導者氏名</th><td colspan=\"5\">" + J.esc(doc.instructorName || "") + "</td></tr>" +
+      "<tr><th>" + J.esc(cat.fieldLabel) + "</th><td" + (cat.hasGrade ? "" : ' colspan="5"') + ">" + J.esc(doc.title || "") + "</td>" +
+      (cat.hasGrade ? "<th>対象学年</th><td>" + J.esc(doc.grade || "") + "</td><th>参加人数</th><td>" + J.esc(people) + "</td>" : "") +
+      "</tr><tr><th>活動内容</th><td colspan=\"5\">" + J.esc(doc.summary || "") + "</td></tr></tbody></table>" +
+      '<p class="form-lead">令和' + J.esc(reiwaText) + "年" + J.esc(doc.month) + "月の活動内容を下記のとおり報告します。</p>" +
+      '<table class="form-sessions"><thead><tr><th>回</th><th>日</th><th>曜日</th><th>時間</th><th>活動時間</th><th>休憩時間</th><th>活動内容</th></tr></thead><tbody>' +
+      rows + '<tr class="form-total"><td colspan="4">' + totalLabel + '</td><td class="center">' + J.esc(totalValue) + '</td><td colspan="2">' + totalUnit + "</td></tr>" +
+      "</tbody></table></article>";
+  }
+
+  function reportPrintHtml(docs) {
+    return '<div class="preview-tools no-print"><div class="toolbar">' +
+      '<button type="button" class="btn btn-primary" data-action="print-forms">印刷</button> ' +
+      '<button type="button" class="btn" data-action="close-forms">実績チェックへ戻る</button></div>' +
+      '<p class="small">実績報告の帳票です。印刷の画面で、プリンターまたは PDF を選べます。</p></div>' +
+      '<div class="submit-preview">' + docs.map(reportFormHtml).join("") + "</div>";
+  }
+
+  function openReportPrint(docs) {
+    var reports = sortReports((docs || []).filter(function (doc) { return doc && doc.type === "report"; }));
+    if (!reports.length) {
+      alert("印刷する実績報告がありません。");
+      return;
+    }
+    formPrint = reports;
+    render();
+    setTimeout(function () { window.print(); }, 60);
   }
 
   function viewCheck() {
@@ -138,7 +243,8 @@
       '<button type="button" class="' + (c.docType !== "plan" && c.docType !== "report" ? "active" : "") + '" data-action="doc-type" data-type="all">すべて</button>' +
       '<button type="button" class="' + (c.docType === "plan" ? "active" : "") + '" data-action="doc-type" data-type="plan">活用計画</button>' +
       '<button type="button" class="' + (c.docType === "report" ? "active" : "") + '" data-action="doc-type" data-type="report">実績報告</button></div>' +
-      '<label class="field">絞り込み<input name="checkQuery" value="' + J.esc(c.query || "") + '" placeholder="学校名・氏名"></label></div>' +
+      '<label class="field">絞り込み<input name="checkQuery" value="' + J.esc(c.query || "") + '" placeholder="学校名・氏名"></label>' +
+      '<button type="button" class="btn" data-action="print-all-reports">すべての帳票を印刷</button></div>' +
       statusStrip(c.year, c.month) + "</section>" +
       '<div class="grid-2"><section class="panel no-print" style="max-height:78vh;overflow:auto"><h2>' +
       (c.mode === "school" ? "学校" : "指導者") + "</h2>" + list + "</section>" +
@@ -371,7 +477,9 @@
       return sessions.map(function (s, index) {
         var mins = J.sessionMinutes(s);
         var lead = index === 0
-          ? "<td>" + (plan ? "活用計画" : "実績報告") + ' <button type="button" class="btn btn-danger" data-action="delete-doc" data-id="' + J.esc(doc.id) + '">削除</button></td><td>' + J.esc(doc.schoolName || "") + "</td><td>" + J.esc(doc.title || "") + "</td>"
+          ? "<td>" + (plan ? "活用計画" : "実績報告") +
+            (plan ? "" : ' <button type="button" class="btn" data-action="print-report" data-id="' + J.esc(doc.id) + '">帳票を印刷</button>') +
+            ' <button type="button" class="btn btn-danger" data-action="delete-doc" data-id="' + J.esc(doc.id) + '">削除</button></td><td>' + J.esc(doc.schoolName || "") + "</td><td>" + J.esc(doc.title || "") + "</td>"
           : "<td></td><td></td><td></td>";
         return '<tr class="' + kind + focusClass + '"' + (index === 0 ? ' data-src="' + J.esc(doc.id) + '"' : "") + ">" + lead +
           "<td>" + J.esc(s.date || "") + (s.date ? "（" + J.weekday(s.date) + "）" : "") + "</td><td>" +
@@ -399,8 +507,14 @@
     return order.map(function (id) {
       var person = map[id];
       var schools = Object.keys(person.schools).sort(function (a, b) { return a.localeCompare(b, "ja"); });
+      var reportButtons = state.check.view === "source" ? "" : person.docs.filter(function (doc) {
+        return doc.type === "report";
+      }).map(function (doc) {
+        return '<button type="button" class="btn" data-action="print-report" data-id="' + J.esc(doc.id) + '">帳票を印刷　' + J.esc(doc.title || "活動名なし") + "</button>";
+      }).join("");
       return '<section class="check-person"><h3>' + J.esc(person.name) + "（" + J.esc(person.id || "番号なし") + "）" +
         (schools.length ? "<span>" + J.esc(schools.join("、")) + "</span>" : "") + "</h3>" +
+        (reportButtons ? '<div class="toolbar no-print">' + reportButtons + "</div>" : "") +
         (state.check.view === "source"
           ? '<div class="check-source">' + sourceTable(person.docs) + "</div>"
           : '<div class="check-cal">' + calendarHtml(state.check.year, state.check.month, person.docs, "person", true) + "</div>") +
@@ -635,9 +749,7 @@
       if (!groups[id]) groups[id] = [];
       groups[id].push(d);
     });
-    return Object.keys(groups).sort(function (a, b) {
-      return a.localeCompare(b, "ja", { numeric: true });
-    }).map(function (id) {
+    return Object.keys(groups).map(function (id) {
       var docs = groups[id];
       var person = state.instructors.find(function (p) { return String(p.id) === id; });
       var account = state.accounts.find(function (a) { return String(a.instructorId) === id; });
@@ -658,7 +770,15 @@
         schools: schools,
         pay: pay
       };
-    });
+    }).sort(compareKana);
+  }
+
+  function compareKana(a, b) {
+    var cmp = String(a.kana || "").localeCompare(String(b.kana || ""), "ja");
+    if (cmp) return cmp;
+    cmp = String(a.name || "").localeCompare(String(b.name || ""), "ja");
+    if (cmp) return cmp;
+    return String(a.instructorId || "").localeCompare(String(b.instructorId || ""), "ja", { numeric: true });
   }
 
   function viewPay() {
@@ -681,8 +801,8 @@
       '<button class="btn" data-action="csv-tax">源泉CSV</button>' +
       '<label class="field">伝票番号の開始<input name="slipStart" type="number" min="1" step="1" value="' + J.esc(state.pay.slipStart || "") + '"></label>' +
       '<button class="btn" data-action="excel-pay">支払データを書き出す</button></div>' +
-      '<p class="lead">支払期限は ' + J.esc(J.warekiFromISO(J.payDueISO(year, month))) + "（活動月の翌月末）です。同じ指導者の学校をまたいだ活動は合算し、源泉徴収もその合計に対して計算します。</p>" +
-      '<p class="small">画面と伝票と書き出しは、同じ列・同じ行です。列の選択と並びは設定で変えられます。同じ学校の同じ区分は1行にまとめ、行の金額を足すとこの画面の支払額になります。大学連携の活用時間数は回数です。</p>' +
+      '<p class="lead">支払期限は ' + J.esc(J.warekiFromISO(J.payDueISO(year, month))) + "（活動月の翌月末）です。実績ごとに1時間未満を切り捨ててから、同じ指導者の時間を足します。3.5時間と3.5時間は6時間です。所得税は、設定の税率を乗じて小数点以下を切り捨てます。</p>" +
+      '<p class="small">画面と伝票と書き出しは、同じ列・同じ行です。列の選択と並びは設定で変えられます。一人につき1行で、フリガナの五十音順です。1件の3.5時間は3時間になります。大学連携だけのかたは、活用時間数に回数を出します。</p>' +
       (stale ? '<p class="alert warn">確定したあとで実績報告が追加・修正・削除されています。確定を取り消して計算し直してください。</p>' : "") +
       payMoneyNotes(rows) +
       warningsHtml(rows) +
@@ -744,9 +864,9 @@
       { id: "kind", label: "教科かクラブか", width: 14 },
       { id: "summary", label: "活用の概要", width: 28 },
       { id: "transferMonth", label: "振込月", width: 10, numeric: true },
-      { id: "gross", label: "単価支払金額", width: 14, numeric: true },
-      { id: "tax", label: "所得税", width: 10, numeric: true },
-      { id: "net", label: "支払い金額", width: 12, numeric: true },
+      { id: "gross", label: "単価支払金額", width: 14, numeric: true, money: true },
+      { id: "tax", label: "所得税", width: 10, numeric: true, money: true },
+      { id: "net", label: "支払い金額", width: 12, numeric: true, money: true },
       { id: "taxYear", label: "源泉徴収年度", width: 14, numeric: true },
       { id: "dueDate", label: "振込予定日", width: 14 }
     ];
@@ -783,6 +903,11 @@
     state.settings.payColumns = { order: order, enabled: enabled };
   }
 
+  function moneyText(value) {
+    var n = Math.round(Number(value) || 0);
+    return n.toLocaleString("ja-JP");
+  }
+
   function payDataTable(records) {
     var cols = outputPayColumns();
     if (!cols.length) return '<p class="muted">設定で支払データの列を1つ以上選んでください。</p>';
@@ -791,7 +916,7 @@
     var body = records.map(function (line) {
       return "<tr>" + cols.map(function (col) {
         var value = line[col.id];
-        var text = value == null || value === "" ? "" : String(value);
+        var text = value == null || value === "" ? "" : (col.money ? moneyText(value) : String(value));
         return "<td" + (col.numeric ? ' class="num"' : "") + ">" + J.esc(text) + "</td>";
       }).join("") + "</tr>";
     }).join("");
@@ -1032,9 +1157,9 @@
       rateField("club", "部活動派遣（円／時間）", s) +
       rateField("kodomo", "認定こども園づくり派遣（円／時間）", s) +
       rateField("university", "大学連携学生派遣（円／回）", s) +
-      '<label class="field">源泉徴収の率（%）<input name="taxRate" type="number" step="0.01" value="' + J.esc(s.taxRate) + '"></label>' +
+      '<label class="field">源泉徴収の率（%）<input name="taxRate" type="number" step="any" value="' + J.esc(s.taxRate) + '"></label>' +
       '<label class="field">この金額までの部分（円）<input name="taxThreshold" type="number" min="0" step="1" value="' + J.esc(s.taxThreshold) + '"></label>' +
-      '<label class="field">超えた部分の率（%）<input name="taxRateOver" type="number" step="0.01" value="' + J.esc(s.taxRateOver) + '"></label>' +
+      '<label class="field">超えた部分の率（%）<input name="taxRateOver" type="number" step="any" value="' + J.esc(s.taxRateOver) + '"></label>' +
       '<label class="field">支払者の表示<input name="organization" value="' + J.esc(s.organization) + '"></label>' +
       '<label class="field">振込一覧の宛名<input name="payer" value="' + J.esc(s.payer) + '"></label>' +
       '<label class="checks"><input type="checkbox" name="withholding"' + (s.withholding ? " checked" : "") + "> 源泉徴収額を計算する</label></div>" +
@@ -1069,6 +1194,12 @@
     return isFinite(n) ? n : null;
   }
 
+  function readRate(value) {
+    var text = String(value == null ? "" : value).trim();
+    if (!text || !isFinite(Number(text))) return null;
+    return text;
+  }
+
   function payMoneyNotes(rows) {
     var notes = [];
     var seen = {};
@@ -1091,7 +1222,7 @@
 
   function taxFootnote() {
     var s = state.settings;
-    var text = "活動時間は終了時刻から開始時刻と休憩を引いた分です。時間単価の報償金は、区分ごとに分を合算してから「分 × 時間単価 ÷ 60」の1円未満を切り捨てます。大学連携は回数 × 1回単価です。";
+    var text = "活動時間は終了時刻から開始時刻と休憩を引いた分です。時間単価の報償金は、実績ごとに1時間未満を切り捨て、その時間を同じ指導者で足してから時間単価を掛けます。大学連携は回数 × 1回単価です。";
     if (s.withholding && s.taxRate != null && s.taxRate !== "") {
       text += "源泉徴収税額は、同一人の当月報償金を1回の支払として、" + s.taxRate + "%";
       if (s.taxThreshold != null && s.taxThreshold !== "" && s.taxRateOver != null && s.taxRateOver !== "") {
@@ -1465,93 +1596,44 @@
     return J.categoryOf(category).label;
   }
 
-  function allocateYen(total, weights) {
-    var sum = 0;
-    var i;
-    for (i = 0; i < weights.length; i++) sum += weights[i];
-    var left = total;
-    return weights.map(function (weight, index) {
-      if (index === weights.length - 1) return left;
-      var part = sum ? Math.floor(total * weight / sum) : 0;
-      left -= part;
-      return part;
-    });
-  }
-
-  function hoursNumber(minutes) {
-    return Math.round((Number(minutes) || 0) / 60 * 100) / 100;
-  }
-
   function paymentLineRecords(rows, year, month, slipStart) {
     var due = J.payDueISO(year, month).split("-");
     var dueMonth = Number(due[1]);
     var dueYear = Number(due[0]);
     var dueDate = due.join("-");
-    var kindOrder = { subject: 1, club: 2, kodomo: 3, university: 4 };
     var lines = [];
     rows.forEach(function (row) {
-      var buckets = {};
+      var kinds = [];
+      var summaries = [];
       (row.pay.lines || []).forEach(function (line) {
-        var key = (line.schoolName || "") + "\t" + (line.category || "");
-        if (!buckets[key]) buckets[key] = { schoolName: line.schoolName || "", category: line.category || "", minutes: 0, count: 0, summaries: [] };
-        buckets[key].minutes += line.minutes || 0;
-        buckets[key].count += line.count || 0;
+        var kind = payKindLabel(line.category);
+        if (kinds.indexOf(kind) < 0) kinds.push(kind);
         var doc = state.documents.find(function (item) { return item.id === line.documentId; });
         var summary = (doc && String(doc.summary || "").trim()) || line.title || "";
-        if (summary && buckets[key].summaries.indexOf(summary) < 0) buckets[key].summaries.push(summary);
+        if (summary && summaries.indexOf(summary) < 0) summaries.push(summary);
       });
-      var bucketList = Object.keys(buckets).map(function (key) { return buckets[key]; });
-      bucketList.sort(function (a, b) {
-        var ac = codeForSchoolName(a.schoolName) || 9999;
-        var bc = codeForSchoolName(b.schoolName) || 9999;
-        if (ac !== bc) return ac - bc;
-        return (kindOrder[a.category] || 9) - (kindOrder[b.category] || 9);
-      });
-      var amountByCat = {};
-      (row.pay.parts || []).forEach(function (part) { amountByCat[part.category] = part.amount; });
-      var byCat = {};
-      bucketList.forEach(function (bucket) {
-        if (!byCat[bucket.category]) byCat[bucket.category] = [];
-        byCat[bucket.category].push(bucket);
-      });
-      Object.keys(byCat).forEach(function (category) {
-        var group = byCat[category];
-        var unit = J.categoryOf(category).unit;
-        var weights = group.map(function (bucket) { return unit === "count" ? bucket.count : bucket.minutes; });
-        var amounts = allocateYen(amountByCat[category] || 0, weights);
-        group.forEach(function (bucket, index) { bucket.amount = amounts[index]; });
-      });
-      var taxes = allocateYen(row.pay.tax || 0, bucketList.map(function (bucket) { return bucket.amount || 0; }));
-      bucketList.forEach(function (bucket, index) {
-        var unit = J.categoryOf(bucket.category).unit;
-        lines.push({
-          schoolCode: codeForSchoolName(bucket.schoolName) || "",
-          schoolName: bucket.schoolName,
-          year: Number(year),
-          month: Number(month),
-          instructorId: row.instructorId,
-          name: row.name || "",
-          kana: row.kana || "",
-          hours: unit === "count" ? bucket.count : hoursNumber(bucket.minutes),
-          kind: payKindLabel(bucket.category),
-          summary: bucket.summaries.join("、"),
-          transferMonth: dueMonth,
-          gross: bucket.amount || 0,
-          tax: taxes[index] || 0,
-          net: (bucket.amount || 0) - (taxes[index] || 0),
-          taxYear: dueYear,
-          dueDate: dueDate
-        });
+      var schools = row.schools || [];
+      var hourly = row.pay.minutes > 0;
+      lines.push({
+        schoolCode: schools.length === 1 ? (codeForSchoolName(schools[0]) || "") : "",
+        schoolName: schools.join("、"),
+        year: Number(year),
+        month: Number(month),
+        instructorId: row.instructorId,
+        name: row.name || "",
+        kana: row.kana || "",
+        hours: hourly ? row.pay.paidHours : row.pay.count,
+        kind: kinds.join("、"),
+        summary: summaries.join("、"),
+        transferMonth: dueMonth,
+        gross: row.pay.gross || 0,
+        tax: row.pay.tax || 0,
+        net: row.pay.net || 0,
+        taxYear: dueYear,
+        dueDate: dueDate
       });
     });
-    lines.sort(function (a, b) {
-      var ac = Number(a.schoolCode) || 9999;
-      var bc = Number(b.schoolCode) || 9999;
-      if (ac !== bc) return ac - bc;
-      var id = String(a.instructorId).localeCompare(String(b.instructorId), "ja", { numeric: true });
-      if (id) return id;
-      return String(a.kind).localeCompare(String(b.kind), "ja");
-    });
+    lines.sort(compareKana);
     var start = parseInt(slipStart, 10);
     lines.forEach(function (line, index) {
       line.slip = start > 0 ? start + index : "";
@@ -1583,7 +1665,9 @@
       });
     }));
     save();
-    J.downloadExcel("支払データ_" + key + ".xlsx", J.plainWorkbook("支払データ", table, cols.map(function (col) { return col.width; })));
+    var moneyColumns = {};
+    cols.forEach(function (col, index) { if (col.money) moneyColumns[index] = true; });
+    J.downloadExcel("支払データ_" + key + ".xlsx", J.plainWorkbook("支払データ", table, cols.map(function (col) { return col.width; }), moneyColumns));
   }
 
   function confirmPay() {
@@ -1626,6 +1710,7 @@
     if (action === "tab") {
       state.tab = btn.getAttribute("data-tab");
       editor = null;
+      formPrint = null;
       save();
       render();
     } else if (action === "mode") {
@@ -1671,6 +1756,22 @@
       if (!confirm("確定を取り消して、今の実績報告から計算し直せる状態にします。")) return;
       delete state.payments[J.monthKey(state.pay.year, state.pay.month)];
       save();
+      render();
+    } else if (action === "print-report") {
+      var reportId = btn.getAttribute("data-id");
+      var report = state.documents.find(function (doc) { return doc.id === reportId && doc.type === "report"; });
+      if (!report) {
+        alert("この実績報告は見つかりません。");
+        return;
+      }
+      openReportPrint([report]);
+    } else if (action === "print-all-reports") {
+      var check = state.check;
+      openReportPrint(monthDocs(check.year, check.month));
+    } else if (action === "print-forms") {
+      window.print();
+    } else if (action === "close-forms") {
+      formPrint = null;
       render();
     } else if (action === "print-pay") window.print();
     else if (action === "csv-pay") exportPayCsv("pay");
@@ -1807,8 +1908,8 @@
           kodomo: readMoney(fd.get("rate-kodomo")),
           university: readMoney(fd.get("rate-university"))
         },
-        taxRate: readMoney(fd.get("taxRate")),
-        taxRateOver: readMoney(fd.get("taxRateOver")),
+        taxRate: readRate(fd.get("taxRate")),
+        taxRateOver: readRate(fd.get("taxRateOver")),
         taxThreshold: readMoney(fd.get("taxThreshold")),
         withholding: !!form.querySelector('[name="withholding"]').checked,
         configured: true,
